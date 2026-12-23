@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily EPL Kubernetes database backup
+
+[Timer]
+OnCalendar=*-*-* 03:00:00
+Persistent=true
+Unit=epl-kubernetes-backup.service
+
+[Install]
+WantedBy=timers.target

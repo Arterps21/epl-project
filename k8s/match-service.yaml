@@ -1,0 +1,52 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: match-service
+  namespace: epl
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: match-service
+  template:
+    metadata:
+      labels:
+        app: match-service
+    spec:
+      containers:
+      - name: match-service
+        image: epl-weather-analytics-match-service:latest
+        imagePullPolicy: Never
+        ports:
+        - containerPort: 8001
+        env:
+        - name: DB_HOST
+          value: match-pg-rw
+        - name: DB_PORT
+          value: '5432'
+        envFrom:
+        - secretRef:
+            name: match-db-credentials
+        readinessProbe:
+          httpGet:
+            path: /health/db
+            port: 8001
+          initialDelaySeconds: 3
+          periodSeconds: 5
+        resources:
+          requests:
+            cpu: 50m
+            memory: 96Mi
+          limits:
+            memory: 256Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: match-service
+  namespace: epl
+spec:
+  selector:
+    app: match-service
+  ports:
+  - port: 8001

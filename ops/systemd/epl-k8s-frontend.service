@@ -1,0 +1,16 @@
+[Unit]
+Description=EPL Kubernetes frontend port forwarding
+After=network-online.target docker.service
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/home/ubuntu
+ExecStart=/usr/local/bin/minikube kubectl -- -n epl port-forward --address 127.0.0.1 service/haproxy 3001:8080
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,52 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: weather-service
+  namespace: epl
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: weather-service
+  template:
+    metadata:
+      labels:
+        app: weather-service
+    spec:
+      containers:
+      - name: weather-service
+        image: epl-weather-analytics-weather-service:latest
+        imagePullPolicy: Never
+        ports:
+        - containerPort: 8002
+        env:
+        - name: DB_HOST
+          value: weather-db
+        - name: DB_PORT
+          value: '5432'
+        envFrom:
+        - secretRef:
+            name: weather-db-credentials
+        readinessProbe:
+          httpGet:
+            path: /health/db
+            port: 8002
+          initialDelaySeconds: 3
+          periodSeconds: 5
+        resources:
+          requests:
+            cpu: 50m
+            memory: 96Mi
+          limits:
+            memory: 256Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: weather-service
+  namespace: epl
+spec:
+  selector:
+    app: weather-service
+  ports:
+  - port: 8002

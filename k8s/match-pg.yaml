@@ -1,0 +1,95 @@
+apiVersion: v1
+kind: Secret
+metadata:
+  name: match-pg-app
+  namespace: epl
+type: kubernetes.io/basic-auth
+data:
+  username: "ZXBsX2FwcA=="
+  password: "cGFzc3dvcmQ="
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: epl-match-pg
+  namespace: epl
+spec:
+  podSelector:
+    matchLabels:
+      cnpg.io/cluster: match-pg
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: match-service
+      ports:
+        - port: 5432
+    - from:
+        - podSelector:
+            matchLabels:
+              cnpg.io/cluster: match-pg
+      ports:
+        - port: 5432
+        - port: 8000
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: cnpg-system
+      ports:
+        - port: 8000
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+          podSelector:
+            matchLabels:
+              app: postgres-exporter
+      ports:
+        - port: 5432
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              cnpg.io/cluster: match-pg
+      ports:
+        - port: 5432
+        - port: 8000
+    - to:
+        - ipBlock:
+            cidr: 10.96.0.1/32
+        - ipBlock:
+            cidr: 192.168.49.2/32
+      ports:
+        - port: 443
+        - port: 8443
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: match-pg
+  namespace: epl
+spec:
+  instances: 2
+  imageName: ghcr.io/cloudnative-pg/postgresql:16-system-bookworm
+  enableSuperuserAccess: false
+  bootstrap:
+    initdb:
+      database: epl_matches
+      owner: epl_app
+      secret:
+        name: match-pg-app
+  storage:
+    size: 1Gi
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      memory: 512Mi
+  postgresql:
+    parameters:
+      shared_buffers: "64MB"
+      max_connections: "50"

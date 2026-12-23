@@ -1,0 +1,131 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: analytics-service
+  namespace: epl
+spec:
+  selector:
+    matchLabels:
+      app: analytics-service
+  template:
+    metadata:
+      labels:
+        app: analytics-service
+    spec:
+      containers:
+      - name: analytics-service
+        image: epl-weather-analytics-analytics-service:latest
+        imagePullPolicy: Never
+        ports:
+        - containerPort: 8003
+        env:
+        - name: ANALYTICS_DB_HOST
+          value: analytics-db
+        - name: REDIS_HOST
+          value: redis
+        - name: RABBITMQ_HOST
+          value: rabbitmq-ha
+        envFrom:
+        - secretRef:
+            name: analytics-credentials
+        readinessProbe:
+          httpGet:
+            path: /health
+            port: 8003
+          initialDelaySeconds: 5
+          periodSeconds: 5
+        resources:
+          requests:
+            cpu: 50m
+            memory: 128Mi
+          limits:
+            memory: 384Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: analytics-service
+  namespace: epl
+spec:
+  selector:
+    app: analytics-service
+  ports:
+  - port: 8003
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: analytics-worker
+  namespace: epl
+spec:
+  selector:
+    matchLabels:
+      app: analytics-worker
+  template:
+    metadata:
+      labels:
+        app: analytics-worker
+    spec:
+      containers:
+      - name: analytics-worker
+        image: epl-weather-analytics-analytics-service:latest
+        imagePullPolicy: Never
+        command:
+        - python
+        - -m
+        - app.worker
+        env:
+        - name: ANALYTICS_DB_HOST
+          value: analytics-db
+        - name: REDIS_HOST
+          value: redis
+        - name: RABBITMQ_HOST
+          value: rabbitmq-ha
+        envFrom:
+        - secretRef:
+            name: analytics-credentials
+        resources:
+          requests:
+            cpu: 50m
+            memory: 128Mi
+          limits:
+            memory: 384Mi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: analytics-dispatcher
+  namespace: epl
+spec:
+  selector:
+    matchLabels:
+      app: analytics-dispatcher
+  template:
+    metadata:
+      labels:
+        app: analytics-dispatcher
+    spec:
+      containers:
+      - name: analytics-dispatcher
+        image: epl-weather-analytics-analytics-service:latest
+        imagePullPolicy: Never
+        command:
+        - python
+        - -m
+        - app.dispatcher
+        env:
+        - name: ANALYTICS_DB_HOST
+          value: analytics-db
+        - name: REDIS_HOST
+          value: redis
+        - name: RABBITMQ_HOST
+          value: rabbitmq-ha
+        envFrom:
+        - secretRef:
+            name: analytics-credentials
+        resources:
+          requests:
+            cpu: 50m
+            memory: 128Mi
+          limits:
+            memory: 384Mi

@@ -1,0 +1,533 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: monitoring
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prometheus-config
+  namespace: monitoring
+data:
+  prometheus.yml: |
+    global:
+      scrape_interval: 15s
+    scrape_configs:
+    - job_name: prometheus
+      static_configs:
+      - targets:
+        - localhost:9090
+    - job_name: analytics
+      static_configs:
+      - targets:
+        - analytics-service.epl.svc.cluster.local:8003
+    - job_name: linux
+      static_configs:
+      - targets:
+        - 192.168.49.1:9100
+    - job_name: haproxy
+      static_configs:
+      - targets:
+        - haproxy.epl.svc.cluster.local:8404
+    - job_name: keycloak
+      static_configs:
+      - targets:
+        - keycloak.epl.svc.cluster.local:9000
+    - job_name: rabbitmq
+      static_configs:
+      - targets:
+        - rabbit-ha-0.rabbit-ha-internal.epl.svc.cluster.local:15692
+        - rabbit-ha-1.rabbit-ha-internal.epl.svc.cluster.local:15692
+        - rabbit-ha-2.rabbit-ha-internal.epl.svc.cluster.local:15692
+    - job_name: grafana
+      static_configs:
+      - targets:
+        - grafana:3000
+    - job_name: postgresql
+      metrics_path: /probe
+      params:
+        auth_module:
+        - epl
+      static_configs:
+      - targets:
+        - match-pg-rw.epl.svc.cluster.local:5432/postgres
+        - match-pg-ro.epl.svc.cluster.local:5432/postgres
+        - weather-db.epl.svc.cluster.local:5432/postgres
+        - analytics-db.epl.svc.cluster.local:5432/postgres
+      relabel_configs:
+      - source_labels:
+        - __address__
+        target_label: __param_target
+      - source_labels:
+        - __param_target
+        target_label: instance
+      - target_label: __address__
+        replacement: postgres-exporter:9187
+    - job_name: redis
+      static_configs:
+      - targets:
+        - redis-exporter:9121
+    - job_name: nginx-edge
+      static_configs:
+      - targets:
+        - 192.168.49.1:9113
+    - job_name: nginx-frontend
+      dns_sd_configs:
+      - names:
+        - frontend-headless.epl.svc.cluster.local
+        type: A
+        port: 9113
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: prometheus-data
+  namespace: monitoring
+spec:
+  accessModes:
+  - ReadWriteOnce
+  resources:
+    requests:
+      storage: 3Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: prometheus
+  namespace: monitoring
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: prometheus
+  template:
+    metadata:
+      labels:
+        app: prometheus
+    spec:
+      securityContext:
+        fsGroup: 65534
+      containers:
+      - name: prometheus
+        image: prom/prometheus:v3.17.0
+        args:
+        - --config.file=/etc/prometheus/prometheus.yml
+        - --storage.tsdb.path=/prometheus
+        - --storage.tsdb.retention.time=7d
+        - --storage.tsdb.retention.size=2GB
+        ports:
+        - containerPort: 9090
+        readinessProbe:
+          httpGet:
+            path: /-/ready
+            port: 9090
+        resources:
+          requests:
+            cpu: 100m
+            memory: 256Mi
+          limits:
+            memory: 768Mi
+        volumeMounts:
+        - name: config
+          mountPath: /etc/prometheus
+        - name: data
+          mountPath: /prometheus
+      volumes:
+      - name: config
+        configMap:
+          name: prometheus-config
+      - name: data
+        persistentVolumeClaim:
+          claimName: prometheus-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: prometheus
+  namespace: monitoring
+spec:
+  selector:
+    app: prometheus
+  ports:
+  - port: 9090
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: grafana-credentials
+  namespace: monitoring
+type: Opaque
+stringData:
+  GF_SECURITY_ADMIN_USER: admin
+  GF_SECURITY_ADMIN_PASSWORD: 4433151dc6c3f25d0174cb71
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-datasources
+  namespace: monitoring
+data:
+  prometheus.yaml: |
+    apiVersion: 1
+    datasources:
+      - name: Prometheus
+        uid: prometheus
+        type: prometheus
+        access: proxy
+        url: http://prometheus:9090
+        isDefault: true
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: grafana-data
+  namespace: monitoring
+spec:
+  accessModes:
+  - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: grafana
+  namespace: monitoring
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: grafana
+  template:
+    metadata:
+      labels:
+        app: grafana
+    spec:
+      securityContext:
+        fsGroup: 472
+      containers:
+      - name: grafana
+        image: grafana/grafana:13.4.0
+        ports:
+        - containerPort: 3000
+        envFrom:
+        - secretRef:
+            name: grafana-credentials
+        env:
+        - name: GF_SERVER_ROOT_URL
+          value: https://10.3.7.87/grafana/
+        - name: GF_SERVER_SERVE_FROM_SUB_PATH
+          value: 'false'
+        - name: GF_SECURITY_COOKIE_SECURE
+          value: 'true'
+        - name: GF_USERS_ALLOW_SIGN_UP
+          value: 'false'
+        readinessProbe:
+          httpGet:
+            path: /api/health
+            port: 3000
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi
+          limits:
+            memory: 512Mi
+        volumeMounts:
+        - name: data
+          mountPath: /var/lib/grafana
+        - name: datasources
+          mountPath: /etc/grafana/provisioning/datasources
+        - name: dashboard-provider
+          mountPath: /etc/grafana/provisioning/dashboards
+        - name: dashboard-data
+          mountPath: /etc/grafana/epl-dashboards
+      volumes:
+      - name: data
+        persistentVolumeClaim:
+          claimName: grafana-data
+      - name: datasources
+        configMap:
+          name: grafana-datasources
+      - name: dashboard-provider
+        configMap:
+          name: grafana-dashboards
+          items:
+          - key: provider.yaml
+            path: provider.yaml
+      - name: dashboard-data
+        configMap:
+          name: grafana-dashboards
+          items:
+          - key: dashboard.json
+            path: dashboard.json
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: grafana
+  namespace: monitoring
+spec:
+  type: NodePort
+  selector:
+    app: grafana
+  ports:
+  - port: 3000
+    targetPort: 3000
+    nodePort: 30300
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: postgres-exporter-config
+  namespace: monitoring
+stringData:
+  postgres_exporter.yml: |
+    auth_modules:
+      epl:
+        options:
+          sslmode: disable
+        type: userpass
+        userpass:
+          password: 0373bf1b12aeb31b02e680c9be92f6b6081c
+          username: epl_monitor
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: postgres-exporter
+  namespace: monitoring
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: postgres-exporter
+  template:
+    metadata:
+      labels:
+        app: postgres-exporter
+    spec:
+      containers:
+      - name: postgres-exporter
+        image: quay.io/prometheuscommunity/postgres-exporter:v0.21.1
+        ports:
+        - containerPort: 9187
+        resources:
+          requests:
+            cpu: 25m
+            memory: 32Mi
+          limits:
+            memory: 128Mi
+        args:
+        - --config.file=/etc/exporter/postgres_exporter.yml
+        volumeMounts:
+        - name: config
+          mountPath: /etc/exporter
+          readOnly: true
+      volumes:
+      - name: config
+        secret:
+          secretName: postgres-exporter-config
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres-exporter
+  namespace: monitoring
+spec:
+  selector:
+    app: postgres-exporter
+  ports:
+  - port: 9187
+    targetPort: 9187
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: redis-exporter
+  namespace: monitoring
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: redis-exporter
+  template:
+    metadata:
+      labels:
+        app: redis-exporter
+    spec:
+      containers:
+      - name: redis-exporter
+        image: oliver006/redis_exporter:v1.100.0
+        ports:
+        - containerPort: 9121
+        resources:
+          requests:
+            cpu: 25m
+            memory: 32Mi
+          limits:
+            memory: 128Mi
+        env:
+        - name: REDIS_ADDR
+          value: redis://redis.epl.svc.cluster.local:6379
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis-exporter
+  namespace: monitoring
+spec:
+  selector:
+    app: redis-exporter
+  ports:
+  - port: 9121
+    targetPort: 9121
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-dashboards
+  namespace: monitoring
+data:
+  provider.yaml: |
+    apiVersion: 1
+    providers:
+    - name: EPL
+      options:
+        path: /etc/grafana/epl-dashboards
+      type: file
+      allowUiUpdates: true
+  dashboard.json: "{\n  \"uid\": \"epl-overview\",\n  \"title\": \"EPL Weather Analytics\
+    \ - Monitoring\",\n  \"schemaVersion\": 39,\n  \"version\": 2,\n  \"editable\": true,\n  \"refresh\"\
+    : \"15s\",\n  \"time\": {\n    \"from\": \"now-1h\",\n    \"to\": \"now\"\n  },\n\
+    \  \"panels\": [\n    {\n      \"id\": 1,\n      \"type\": \"stat\",\n      \"\
+    title\": \"\u0414\u043E\u0441\u0442\u0443\u043F\u043D\u043E\u0441\u0442\u044C\
+    \ \u043A\u043E\u043C\u043F\u043E\u043D\u0435\u043D\u0442\u043E\u0432\",\n    \
+    \  \"datasource\": {\n        \"type\": \"prometheus\",\n        \"uid\": \"prometheus\"\
+    \n      },\n      \"gridPos\": {\n        \"x\": 0,\n        \"y\": 0,\n     \
+    \   \"w\": 12,\n        \"h\": 8\n      },\n      \"targets\": [\n        {\n\
+    \          \"refId\": \"A\",\n          \"expr\": \"up\",\n          \"legendFormat\"\
+    : \"{{instance}}\"\n        }\n      ],\n      \"fieldConfig\": {\n        \"\
+    defaults\": {\n          \"unit\": \"none\"\n        },\n        \"overrides\"\
+    : []\n      }\n    },\n    {\n      \"id\": 2,\n      \"type\": \"timeseries\"\
+    ,\n      \"title\": \"CPU \u0432\u0438\u0440\u0442\u0443\u0430\u043B\u044C\u043D\
+    \u043E\u0439 \u043C\u0430\u0448\u0438\u043D\u044B\",\n      \"datasource\": {\n\
+    \        \"type\": \"prometheus\",\n        \"uid\": \"prometheus\"\n      },\n\
+    \      \"gridPos\": {\n        \"x\": 12,\n        \"y\": 0,\n        \"w\": 12,\n\
+    \        \"h\": 8\n      },\n      \"targets\": [\n        {\n          \"refId\"\
+    : \"A\",\n          \"expr\": \"100 * (1 - avg(rate(node_cpu_seconds_total{mode=\\\
+    \"idle\\\"}[5m])))\",\n          \"legendFormat\": \"{{instance}}\"\n        }\n\
+    \      ],\n      \"fieldConfig\": {\n        \"defaults\": {\n          \"unit\"\
+    : \"percent\"\n        },\n        \"overrides\": []\n      }\n    },\n    {\n\
+    \      \"id\": 3,\n      \"type\": \"timeseries\",\n      \"title\": \"\u0418\u0441\
+    \u043F\u043E\u043B\u044C\u0437\u043E\u0432\u0430\u043D\u0438\u0435 RAM\",\n  \
+    \    \"datasource\": {\n        \"type\": \"prometheus\",\n        \"uid\": \"\
+    prometheus\"\n      },\n      \"gridPos\": {\n        \"x\": 0,\n        \"y\"\
+    : 8,\n        \"w\": 12,\n        \"h\": 8\n      },\n      \"targets\": [\n \
+    \       {\n          \"refId\": \"A\",\n          \"expr\": \"100 * (1 - node_memory_MemAvailable_bytes\
+    \ / node_memory_MemTotal_bytes)\",\n          \"legendFormat\": \"{{instance}}\"\
+    \n        }\n      ],\n      \"fieldConfig\": {\n        \"defaults\": {\n   \
+    \       \"unit\": \"percent\"\n        },\n        \"overrides\": []\n      }\n\
+    \    },\n    {\n      \"id\": 4,\n      \"type\": \"timeseries\",\n      \"title\"\
+    : \"\u0414\u0438\u0441\u043A\",\n      \"datasource\": {\n        \"type\": \"\
+    prometheus\",\n        \"uid\": \"prometheus\"\n      },\n      \"gridPos\": {\n\
+    \        \"x\": 12,\n        \"y\": 8,\n        \"w\": 12,\n        \"h\": 8\n\
+    \      },\n      \"targets\": [\n        {\n          \"refId\": \"A\",\n    \
+    \      \"expr\": \"100 * (1 - node_filesystem_avail_bytes{mountpoint=\\\"/\\\"\
+    } / node_filesystem_size_bytes{mountpoint=\\\"/\\\"})\",\n          \"legendFormat\"\
+    : \"{{instance}}\"\n        }\n      ],\n      \"fieldConfig\": {\n        \"\
+    defaults\": {\n          \"unit\": \"percent\"\n        },\n        \"overrides\"\
+    : []\n      }\n    },\n    {\n      \"id\": 5,\n      \"type\": \"timeseries\"\
+    ,\n      \"title\": \"HTTP \u0437\u0430\u043F\u0440\u043E\u0441\u044B \u0432 \u0441\
+    \u0435\u043A\u0443\u043D\u0434\u0443\",\n      \"datasource\": {\n        \"type\"\
+    : \"prometheus\",\n        \"uid\": \"prometheus\"\n      },\n      \"gridPos\"\
+    : {\n        \"x\": 0,\n        \"y\": 16,\n        \"w\": 12,\n        \"h\"\
+    : 8\n      },\n      \"targets\": [\n        {\n          \"refId\": \"A\",\n\
+    \          \"expr\": \"sum(rate(epl_http_requests_total[1m]))\",\n          \"\
+    legendFormat\": \"{{instance}}\"\n        }\n      ],\n      \"fieldConfig\":\
+    \ {\n        \"defaults\": {\n          \"unit\": \"reqps\"\n        },\n    \
+    \    \"overrides\": []\n      }\n    },\n    {\n      \"id\": 6,\n      \"type\"\
+    : \"timeseries\",\n      \"title\": \"\u0417\u0430\u0434\u0435\u0440\u0436\u043A\
+    \u0430 API P95\",\n      \"datasource\": {\n        \"type\": \"prometheus\",\n\
+    \        \"uid\": \"prometheus\"\n      },\n      \"gridPos\": {\n        \"x\"\
+    : 12,\n        \"y\": 16,\n        \"w\": 12,\n        \"h\": 8\n      },\n  \
+    \    \"targets\": [\n        {\n          \"refId\": \"A\",\n          \"expr\"\
+    : \"histogram_quantile(0.95, sum by (le) (rate(epl_http_request_duration_seconds_bucket[5m])))\"\
+    ,\n          \"legendFormat\": \"{{instance}}\"\n        }\n      ],\n      \"\
+    fieldConfig\": {\n        \"defaults\": {\n          \"unit\": \"s\"\n       \
+    \ },\n        \"overrides\": []\n      }\n    },\n    {\n      \"id\": 7,\n  \
+    \    \"type\": \"timeseries\",\n      \"title\": \"HTTP \u043E\u0448\u0438\u0431\
+    \u043A\u0438 5xx\",\n      \"datasource\": {\n        \"type\": \"prometheus\"\
+    ,\n        \"uid\": \"prometheus\"\n      },\n      \"gridPos\": {\n        \"\
+    x\": 0,\n        \"y\": 24,\n        \"w\": 12,\n        \"h\": 8\n      },\n\
+    \      \"targets\": [\n        {\n          \"refId\": \"A\",\n          \"expr\"\
+    : \"sum(rate(epl_http_requests_total{status=~\\\"5..\\\"}[5m])) or vector(0)\"\
+    ,\n          \"legendFormat\": \"{{instance}}\"\n        }\n      ],\n      \"\
+    fieldConfig\": {\n        \"defaults\": {\n          \"unit\": \"reqps\"\n   \
+    \     },\n        \"overrides\": []\n      }\n    },\n    {\n      \"id\": 8,\n\
+    \      \"type\": \"timeseries\",\n      \"title\": \"\u0410\u043A\u0442\u0438\u0432\
+    \u043D\u044B\u0435 \u0437\u0430\u043F\u0440\u043E\u0441\u044B\",\n      \"datasource\"\
+    : {\n        \"type\": \"prometheus\",\n        \"uid\": \"prometheus\"\n    \
+    \  },\n      \"gridPos\": {\n        \"x\": 12,\n        \"y\": 24,\n        \"\
+    w\": 12,\n        \"h\": 8\n      },\n      \"targets\": [\n        {\n      \
+    \    \"refId\": \"A\",\n          \"expr\": \"epl_http_requests_in_progress\"\
+    ,\n          \"legendFormat\": \"{{instance}}\"\n        }\n      ],\n      \"\
+    fieldConfig\": {\n        \"defaults\": {\n          \"unit\": \"none\"\n    \
+    \    },\n        \"overrides\": []\n      }\n    },\n    {\n      \"id\": 9,\n\
+    \      \"type\": \"stat\",\n      \"title\": \"\u0414\u043E\u0441\u0442\u0443\u043F\
+    \u043D\u043E\u0441\u0442\u044C PostgreSQL\",\n      \"datasource\": {\n      \
+    \  \"type\": \"prometheus\",\n        \"uid\": \"prometheus\"\n      },\n    \
+    \  \"gridPos\": {\n        \"x\": 0,\n        \"y\": 32,\n        \"w\": 12,\n\
+    \        \"h\": 8\n      },\n      \"targets\": [\n        {\n          \"refId\"\
+    : \"A\",\n          \"expr\": \"pg_up\",\n          \"legendFormat\": \"{{instance}}\"\
+    \n        }\n      ],\n      \"fieldConfig\": {\n        \"defaults\": {\n   \
+    \       \"unit\": \"none\"\n        },\n        \"overrides\": []\n      }\n \
+    \   },\n    {\n      \"id\": 10,\n      \"type\": \"timeseries\",\n      \"title\"\
+    : \"\u0421\u043E\u0435\u0434\u0438\u043D\u0435\u043D\u0438\u044F PostgreSQL\"\
+    ,\n      \"datasource\": {\n        \"type\": \"prometheus\",\n        \"uid\"\
+    : \"prometheus\"\n      },\n      \"gridPos\": {\n        \"x\": 12,\n       \
+    \ \"y\": 32,\n        \"w\": 12,\n        \"h\": 8\n      },\n      \"targets\"\
+    : [\n        {\n          \"refId\": \"A\",\n          \"expr\": \"sum by (instance)\
+    \ (pg_stat_activity_count)\",\n          \"legendFormat\": \"{{instance}}\"\n\
+    \        }\n      ],\n      \"fieldConfig\": {\n        \"defaults\": {\n    \
+    \      \"unit\": \"none\"\n        },\n        \"overrides\": []\n      }\n  \
+    \  },\n    {\n      \"id\": 11,\n      \"type\": \"timeseries\",\n      \"title\"\
+    : \"\u0418\u0441\u043F\u043E\u043B\u044C\u0437\u043E\u0432\u0430\u043D\u0438\u0435\
+    \ \u043F\u0430\u043C\u044F\u0442\u0438 Redis\",\n      \"datasource\": {\n   \
+    \     \"type\": \"prometheus\",\n        \"uid\": \"prometheus\"\n      },\n \
+    \     \"gridPos\": {\n        \"x\": 0,\n        \"y\": 40,\n        \"w\": 12,\n\
+    \        \"h\": 8\n      },\n      \"targets\": [\n        {\n          \"refId\"\
+    : \"A\",\n          \"expr\": \"redis_memory_used_bytes\",\n          \"legendFormat\"\
+    : \"{{instance}}\"\n        }\n      ],\n      \"fieldConfig\": {\n        \"\
+    defaults\": {\n          \"unit\": \"bytes\"\n        },\n        \"overrides\"\
+    : []\n      }\n    },\n    {\n      \"id\": 12,\n      \"type\": \"timeseries\"\
+    ,\n      \"title\": \"\u0421\u043E\u043E\u0431\u0449\u0435\u043D\u0438\u044F RabbitMQ\"\
+    ,\n      \"datasource\": {\n        \"type\": \"prometheus\",\n        \"uid\"\
+    : \"prometheus\"\n      },\n      \"gridPos\": {\n        \"x\": 12,\n       \
+    \ \"y\": 40,\n        \"w\": 12,\n        \"h\": 8\n      },\n      \"targets\"\
+    : [\n        {\n          \"refId\": \"A\",\n          \"expr\": \"rabbitmq_queue_messages\"\
+    ,\n          \"legendFormat\": \"{{instance}}\"\n        }\n      ],\n      \"\
+    fieldConfig\": {\n        \"defaults\": {\n          \"unit\": \"none\"\n    \
+    \    },\n        \"overrides\": []\n      }\n    },\n    {\n      \"id\": 13,\n\
+    \      \"type\": \"timeseries\",\n      \"title\": \"\u0410\u043A\u0442\u0438\u0432\
+    \u043D\u044B\u0435 \u0441\u043E\u0435\u0434\u0438\u043D\u0435\u043D\u0438\u044F\
+    \ Nginx\",\n      \"datasource\": {\n        \"type\": \"prometheus\",\n     \
+    \   \"uid\": \"prometheus\"\n      },\n      \"gridPos\": {\n        \"x\": 0,\n\
+    \        \"y\": 48,\n        \"w\": 12,\n        \"h\": 8\n      },\n      \"\
+    targets\": [\n        {\n          \"refId\": \"A\",\n          \"expr\": \"nginx_connections_active\"\
+    ,\n          \"legendFormat\": \"{{instance}}\"\n        }\n      ],\n      \"\
+    fieldConfig\": {\n        \"defaults\": {\n          \"unit\": \"none\"\n    \
+    \    },\n        \"overrides\": []\n      }\n    },\n    {\n      \"id\": 14,\n\
+    \      \"type\": \"timeseries\",\n      \"title\": \"\u0421\u0435\u0441\u0441\u0438\
+    \u0438 HAProxy\",\n      \"datasource\": {\n        \"type\": \"prometheus\",\n\
+    \        \"uid\": \"prometheus\"\n      },\n      \"gridPos\": {\n        \"x\"\
+    : 12,\n        \"y\": 48,\n        \"w\": 12,\n        \"h\": 8\n      },\n  \
+    \    \"targets\": [\n        {\n          \"refId\": \"A\",\n          \"expr\"\
+    : \"haproxy_backend_current_sessions\",\n          \"legendFormat\": \"{{instance}}\"\
+    \n        }\n      ],\n      \"fieldConfig\": {\n        \"defaults\": {\n   \
+    \       \"unit\": \"none\"\n        },\n        \"overrides\": []\n      }\n \
+    \   }\n  ]\n}"

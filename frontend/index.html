@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Аналитика матчей Английской Премьер-лиги и погоды">
+  <title>EPL Weather Analytics</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="#">EPL<span>WX</span></a>
+    <div id="service-status" class="service-status"><i></i> Проверяем Analytics…</div>
+    <div class="auth-panel">
+      <span id="auth-user">Вход...</span>
+      <a id="auth-admin" href="/auth/admin/epl/console/" hidden>Управление</a>
+      <button id="auth-logout" type="button" class="secondary" hidden>Выйти</button>
+    </div>
+  </header>
+
+  <main hidden>
+    <section class="hero">
+      <div class="eyebrow">Premier League · Weather intelligence</div>
+      <h1>Как погода меняет<br><em>характер матча?</em></h1>
+      <p>Сравниваем результативность клубов АПЛ в дождливую и сухую погоду на основе исторических данных.</p>
+    </section>
+
+    <section class="query-panel" aria-labelledby="query-title">
+      <div>
+        <span class="step">01</span>
+        <h2 id="query-title">Выберите выборку</h2>
+      </div>
+
+      <form id="analytics-form">
+        <label>
+          Команда
+          <input id="team" name="team" list="teams" value="Manchester City" required minlength="2" maxlength="100">
+          <datalist id="teams"></datalist>
+          <small id="teams-status" role="status"></small>
+        </label>
+
+        <label>
+          Сезон
+          <select id="season" name="season">
+            <option>2025/26</option>
+            <option>2024/25</option>
+            <option>2023/24</option>
+            <option>2022/23</option>
+            <option>2021/22</option>
+            <option>2020/21</option>
+            <option>2019/20</option>
+            <option>2018/19</option>
+            <option>2017/18</option>
+            <option>2016/17</option>
+            <option>2015/16</option>
+          </select>
+        </label>
+
+        <button type="submit">
+          <span id="analyze-label">Провести анализ</span>
+        </button>
+      </form>
+      <p id="message" class="message" role="status"></p>
+    </section>
+
+    <section id="results" class="results" hidden aria-live="polite">
+      <div class="results-heading">
+        <div>
+          <span class="step">02</span>
+          <h2>Результаты</h2>
+        </div>
+        <div class="result-actions">
+          <div id="result-meta" class="result-meta"></div>
+          <button id="save-analysis" type="button" class="secondary">Сохранить анализ</button>
+        </div>
+      </div>
+
+      <div class="comparison">
+        <article class="weather-card rain">
+          <div class="card-icon">☂</div>
+          <div>
+            <span class="card-label">Дождливая погода</span>
+            <strong id="rain-matches">—</strong><small> матчей</small>
+          </div>
+          <dl>
+            <div><dt>Голы / матч</dt><dd id="rain-goals">—</dd></div>
+            <div><dt>xG / матч</dt><dd id="rain-xg">—</dd></div>
+          </dl>
+        </article>
+
+        <div class="versus">VS</div>
+
+        <article class="weather-card dry">
+          <div class="card-icon">☀</div>
+          <div>
+            <span class="card-label">Сухая погода</span>
+            <strong id="dry-matches">—</strong><small> матчей</small>
+          </div>
+          <dl>
+            <div><dt>Голы / матч</dt><dd id="dry-goals">—</dd></div>
+            <div><dt>xG / матч</dt><dd id="dry-xg">—</dd></div>
+          </dl>
+        </article>
+      </div>
+
+      <p class="disclaimer">Это описательная статистика, а не доказательство причинного влияния погоды на результат.</p>
+    </section>
+    <section class="library" aria-labelledby="library-title">
+      <div class="library-heading">
+        <h2 id="library-title">Библиотека анализов</h2>
+        <button id="refresh-library" class="secondary" type="button">Обновить список</button>
+      </div>
+      <p class="library-description">Сохраняйте команду и сезон, добавляйте названия и заметки. Это общий список для всех, кто использует это локальное приложение.</p>
+      <p id="library-message" role="status" class="library-message"></p>
+      <ul id="saved-analyses" class="saved-analyses"></ul>
+      <div id="library-pagination" class="pagination" hidden>
+        <button id="library-previous" type="button" class="secondary">Предыдущие</button>
+        <span id="library-page"></span>
+        <button id="library-next" type="button" class="secondary">Следующие</button>
+      </div>
+    </section>
+  </main>
+
+  <dialog id="saved-analysis-dialog" aria-labelledby="editor-title">
+    <h2 id="editor-title">Сохранить анализ</h2>
+    <p id="editor-parameters"></p>
+    <form id="saved-analysis-form" class="saved-editor">
+      <label for="saved-title">Название
+        <input id="saved-title" name="title" required maxlength="120">
+      </label>
+      <label for="saved-note">Заметка
+        <textarea id="saved-note" name="note" maxlength="2000" rows="4"></textarea>
+      </label>
+      <p id="editor-message" class="message" role="alert"></p>
+      <div class="editor-actions">
+        <button id="editor-cancel" type="button" class="secondary">Отмена</button>
+        <button id="editor-save" type="submit">Сохранить</button>
+      </div>
+    </form>
+  </dialog>
+
+  <footer>
+    <span>EPL Weather Analytics</span>
+    <span>FastAPI · PostgreSQL · Redis · RabbitMQ</span>
+  </footer>
+
+  <script type="module" src="/app.js?v=2"></script>
+</body>
+</html>

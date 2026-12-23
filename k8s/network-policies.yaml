@@ -1,0 +1,494 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: epl-default-deny
+  namespace: epl
+spec:
+  podSelector: {}
+  policyTypes:
+  - Ingress
+  - Egress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: epl-dns
+  namespace: epl
+spec:
+  podSelector: {}
+  policyTypes:
+  - Egress
+  egress:
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          k8s-app: kube-dns
+    ports:
+    - protocol: UDP
+      port: 53
+    - protocol: TCP
+      port: 53
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: epl-analytics-db
+  namespace: epl
+spec:
+  podSelector:
+    matchLabels:
+      app: analytics-db
+  policyTypes:
+  - Ingress
+  - Egress
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          app: analytics-service
+    ports:
+    - port: 5432
+  - from:
+    - podSelector:
+        matchLabels:
+          app: analytics-dispatcher
+    ports:
+    - port: 5432
+  - from:
+    - podSelector:
+        matchLabels:
+          app: analytics-worker
+    ports:
+    - port: 5432
+  - from:
+    - podSelector:
+        matchLabels:
+          app: keycloak
+    ports:
+    - port: 5432
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: monitoring
+      podSelector:
+        matchLabels:
+          app: postgres-exporter
+    ports:
+    - port: 5432
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: epl-analytics-dispatcher
+  namespace: epl
+spec:
+  podSelector:
+    matchLabels:
+      app: analytics-dispatcher
+  policyTypes:
+  - Ingress
+  - Egress
+  egress:
+  - to:
+    - podSelector:
+        matchLabels:
+          app: analytics-db
+    ports:
+    - port: 5432
+  - to:
+    - podSelector:
+        matchLabels:
+          app: rabbit-ha
+    ports:
+    - port: 5672
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: epl-analytics-service
+  namespace: epl
+spec:
+  podSelector:
+    matchLabels:
+      app: analytics-service
+  policyTypes:
+  - Ingress
+  - Egress
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          app: frontend
+    ports:
+    - port: 8003
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: monitoring
+      podSelector:
+        matchLabels:
+          app: prometheus
+    ports:
+    - port: 8003
+  egress:
+  - to:
+    - podSelector:
+        matchLabels:
+          app: analytics-db
+    ports:
+    - port: 5432
+  - to:
+    - podSelector:
+        matchLabels:
+          app: match-service
+    ports:
+    - port: 8001
+  - to:
+    - podSelector:
+        matchLabels:
+          app: redis
+    ports:
+    - port: 6379
+  - to:
+    - podSelector:
+        matchLabels:
+          app: keycloak
+    ports:
+    - port: 8080
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: epl-analytics-worker
+  namespace: epl
+spec:
+  podSelector:
+    matchLabels:
+      app: analytics-worker
+  policyTypes:
+  - Ingress
+  - Egress
+  egress:
+  - to:
+    - podSelector:
+        matchLabels:
+          app: analytics-db
+    ports:
+    - port: 5432
+  - to:
+    - podSelector:
+        matchLabels:
+          app: redis
+    ports:
+    - port: 6379
+  - to:
+    - podSelector:
+        matchLabels:
+          app: rabbit-ha
+    ports:
+    - port: 5672
+  - to:
+    - podSelector:
+        matchLabels:
+          app: match-service
+    ports:
+    - port: 8001
+  - to:
+    - podSelector:
+        matchLabels:
+          app: weather-service
+    ports:
+    - port: 8002
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: epl-frontend
+  namespace: epl
+spec:
+  podSelector:
+    matchLabels:
+      app: frontend
+  policyTypes:
+  - Ingress
+  - Egress
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          app: haproxy
+    ports:
+    - port: 80
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: monitoring
+      podSelector:
+        matchLabels:
+          app: prometheus
+    ports:
+    - port: 9113
+  egress:
+  - to:
+    - podSelector:
+        matchLabels:
+          app: analytics-service
+    ports:
+    - port: 8003
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: epl-haproxy
+  namespace: epl
+spec:
+  podSelector:
+    matchLabels:
+      app: haproxy
+  policyTypes:
+  - Ingress
+  - Egress
+  ingress:
+  - ports:
+    - port: 8080
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: monitoring
+      podSelector:
+        matchLabels:
+          app: prometheus
+    ports:
+    - port: 8404
+  egress:
+  - to:
+    - podSelector:
+        matchLabels:
+          app: frontend
+    ports:
+    - port: 80
+  - to:
+    - podSelector:
+        matchLabels:
+          app: keycloak
+    ports:
+    - port: 8080
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: epl-match-service
+  namespace: epl
+spec:
+  podSelector:
+    matchLabels:
+      app: match-service
+  policyTypes:
+  - Ingress
+  - Egress
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          app: analytics-service
+    ports:
+    - port: 8001
+  - from:
+    - podSelector:
+        matchLabels:
+          app: analytics-worker
+    ports:
+    - port: 8001
+  egress:
+  - to:
+    - podSelector:
+        matchLabels:
+          cnpg.io/cluster: match-pg
+    ports:
+    - port: 5432
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: epl-rabbit-ha
+  namespace: epl
+spec:
+  podSelector:
+    matchLabels:
+      app: rabbit-ha
+  policyTypes:
+  - Ingress
+  - Egress
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          app: analytics-dispatcher
+    ports:
+    - port: 5672
+  - from:
+    - podSelector:
+        matchLabels:
+          app: analytics-worker
+    ports:
+    - port: 5672
+  - from:
+    - podSelector:
+        matchLabels:
+          app: rabbit-ha
+    ports:
+    - port: 4369
+    - port: 25672
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: monitoring
+      podSelector:
+        matchLabels:
+          app: prometheus
+    ports:
+    - port: 15692
+  egress:
+  - to:
+    - podSelector:
+        matchLabels:
+          app: rabbit-ha
+    ports:
+    - port: 4369
+    - port: 25672
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: epl-redis
+  namespace: epl
+spec:
+  podSelector:
+    matchLabels:
+      app: redis
+  policyTypes:
+  - Ingress
+  - Egress
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          app: analytics-service
+    ports:
+    - port: 6379
+  - from:
+    - podSelector:
+        matchLabels:
+          app: analytics-worker
+    ports:
+    - port: 6379
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: monitoring
+      podSelector:
+        matchLabels:
+          app: redis-exporter
+    ports:
+    - port: 6379
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: epl-weather-db
+  namespace: epl
+spec:
+  podSelector:
+    matchLabels:
+      app: weather-db
+  policyTypes:
+  - Ingress
+  - Egress
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          app: weather-service
+    ports:
+    - port: 5432
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: monitoring
+      podSelector:
+        matchLabels:
+          app: postgres-exporter
+    ports:
+    - port: 5432
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: epl-weather-service
+  namespace: epl
+spec:
+  podSelector:
+    matchLabels:
+      app: weather-service
+  policyTypes:
+  - Ingress
+  - Egress
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          app: analytics-worker
+    ports:
+    - port: 8002
+  egress:
+  - to:
+    - podSelector:
+        matchLabels:
+          app: weather-db
+    ports:
+    - port: 5432
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: epl-keycloak
+  namespace: epl
+spec:
+  podSelector:
+    matchLabels:
+      app: keycloak
+  policyTypes:
+  - Ingress
+  - Egress
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          app: haproxy
+    ports:
+    - port: 8080
+  - from:
+    - podSelector:
+        matchLabels:
+          app: analytics-service
+    ports:
+    - port: 8080
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: monitoring
+      podSelector:
+        matchLabels:
+          app: prometheus
+    ports:
+    - port: 9000
+  egress:
+  - to:
+    - podSelector:
+        matchLabels:
+          app: analytics-db
+    ports:
+    - port: 5432

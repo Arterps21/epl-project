@@ -1,0 +1,371 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: logging
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: elastic-credentials
+  namespace: logging
+type: Opaque
+stringData:
+  elastic-password: 6d4518b98f442b40830e8be037e7fdb4
+  kibana-password: 4c504fef0ea2a243bbd8ed3a58d8f145
+  logstash-password: 64ddf9757cc6880ea3541d27e041d6f9
+  encryption-key: c2539387f81413b707c7f12ceb2275f263a750719627900645dfe8a86703280c
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: elasticsearch-data
+  namespace: logging
+spec:
+  accessModes:
+  - ReadWriteOnce
+  resources:
+    requests:
+      storage: 4Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: elasticsearch
+  namespace: logging
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: elasticsearch
+  template:
+    metadata:
+      labels:
+        app: elasticsearch
+    spec:
+      securityContext:
+        fsGroup: 1000
+      containers:
+      - name: elasticsearch
+        image: docker.elastic.co/elasticsearch/elasticsearch:9.6.0
+        ports:
+        - containerPort: 9200
+        env:
+        - name: discovery.type
+          value: single-node
+        - name: node.store.allow_mmap
+          value: 'false'
+        - name: xpack.ml.enabled
+          value: 'false'
+        - name: xpack.security.enabled
+          value: 'true'
+        - name: xpack.security.autoconfiguration.enabled
+          value: 'false'
+        - name: xpack.security.http.ssl.enabled
+          value: 'false'
+        - name: xpack.security.transport.ssl.enabled
+          value: 'false'
+        - name: ES_JAVA_OPTS
+          value: -Xms512m -Xmx512m
+        - name: ELASTIC_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: elastic-credentials
+              key: elastic-password
+        readinessProbe:
+          tcpSocket:
+            port: 9200
+        resources:
+          requests:
+            cpu: 250m
+            memory: 768Mi
+          limits:
+            memory: 1280Mi
+        volumeMounts:
+        - name: data
+          mountPath: /usr/share/elasticsearch/data
+      volumes:
+      - name: data
+        persistentVolumeClaim:
+          claimName: elasticsearch-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: elasticsearch
+  namespace: logging
+spec:
+  selector:
+    app: elasticsearch
+  ports:
+  - port: 9200
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kibana
+  namespace: logging
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: kibana
+  template:
+    metadata:
+      labels:
+        app: kibana
+    spec:
+      containers:
+      - name: kibana
+        image: docker.elastic.co/kibana/kibana:9.6.0
+        ports:
+        - containerPort: 5601
+        env:
+        - name: ELASTICSEARCH_HOSTS
+          value: '["http://elasticsearch:9200"]'
+        - name: ELASTICSEARCH_USERNAME
+          value: kibana_system
+        - name: ELASTICSEARCH_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: elastic-credentials
+              key: kibana-password
+        - name: SERVER_BASEPATH
+          value: /kibana
+        - name: SERVER_REWRITEBASEPATH
+          value: 'false'
+        - name: SERVER_PUBLICBASEURL
+          value: https://10.3.7.87/kibana
+        - name: XPACK_SECURITY_SECURECOOKIES
+          value: 'true'
+        - name: XPACK_SECURITY_ENCRYPTIONKEY
+          valueFrom:
+            secretKeyRef:
+              name: elastic-credentials
+              key: encryption-key
+        - name: XPACK_ENCRYPTEDSAVEDOBJECTS_ENCRYPTIONKEY
+          valueFrom:
+            secretKeyRef:
+              name: elastic-credentials
+              key: encryption-key
+        - name: NODE_OPTIONS
+          value: --max-old-space-size=1024
+        readinessProbe:
+          httpGet:
+            path: /api/status
+            port: 5601
+          periodSeconds: 10
+          timeoutSeconds: 5
+        resources:
+          requests:
+            cpu: 100m
+            memory: 768Mi
+          limits:
+            memory: 1536Mi
+  strategy:
+    type: Recreate
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kibana
+  namespace: logging
+spec:
+  type: NodePort
+  selector:
+    app: kibana
+  ports:
+  - port: 5601
+    targetPort: 5601
+    nodePort: 30561
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: elasticsearch-access
+  namespace: logging
+spec:
+  podSelector:
+    matchLabels:
+      app: elasticsearch
+  policyTypes:
+  - Ingress
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          app: kibana
+    - podSelector:
+        matchLabels:
+          app: logstash
+    ports:
+    - port: 9200
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: logstash-pipeline
+  namespace: logging
+data:
+  logstash.conf: |
+    input {
+      file {
+        path => [
+          "/var/log/pods/epl_*/*/*.log",
+          "/var/log/pods/monitoring_*/*/*.log",
+          "/var/log/pods/kube-system_*/*/*.log", "/var/log/pods/cnpg-system_*/*/*.log",
+          "/var/log/pods/logging_elasticsearch-*/*/*.log",
+          "/var/log/pods/logging_kibana-*/*/*.log"
+        ]
+        start_position => "beginning"
+        sincedb_path => "/usr/share/logstash/data/sincedb"
+        ecs_compatibility => "disabled"
+        add_field => { "source" => "kubernetes" }
+      }
+
+      tcp {
+        port => 5514
+        codec => line
+        add_field => { "source" => "ubuntu" }
+      }
+    }
+
+    filter {
+      if [source] == "kubernetes" {
+        grok {
+          match => {
+            "path" => "/var/log/pods/%{DATA:k8s_namespace}_%{DATA:k8s_pod}_%{DATA:k8s_uid}/%{DATA:container_name}/%{NUMBER:log_file}\.log"
+          }
+        }
+        dissect {
+          mapping => {
+            "message" => "%{cri_timestamp} %{stream} %{cri_flag} %{log_line}"
+          }
+        }
+        if [cri_timestamp] {
+          date {
+            match => ["cri_timestamp", "ISO8601"]
+          }
+        }
+      }
+
+      if "EPL SQL Injection blocked" in [message] {
+        mutate {
+          add_field => { "event_type" => "waf_sqli" }
+        }
+      } else if "EPL XSS blocked" in [message] {
+        mutate {
+          add_field => { "event_type" => "waf_xss" }
+        }
+      } else if "EPL WAF rate limit" in [message] {
+        mutate {
+          add_field => { "event_type" => "rate_limit" }
+        }
+      }
+    }
+
+    output {
+      elasticsearch {
+        hosts => ["http://elasticsearch:9200"]
+        user => "epl_logstash"
+        password => "${LOGSTASH_PASSWORD}"
+        index => "epl-logs-%{+YYYY.MM.dd}"
+        data_stream => false
+        ilm_enabled => false
+        manage_template => false
+      }
+    }
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: logstash-data
+  namespace: logging
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 256Mi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: logstash
+  namespace: logging
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: logstash
+  template:
+    metadata:
+      labels:
+        app: logstash
+    spec:
+      securityContext:
+        fsGroup: 1000
+        supplementalGroups: [0]
+      containers:
+        - name: logstash
+          image: docker.elastic.co/logstash/logstash:9.6.0
+          ports:
+            - containerPort: 5514
+          env:
+            - name: LS_JAVA_OPTS
+              value: "-Xms256m -Xmx384m"
+            - name: PIPELINE_WORKERS
+              value: "1"
+            - name: PIPELINE_BATCH_SIZE
+              value: "50"
+            - name: XPACK_MONITORING_ENABLED
+              value: "false"
+            - name: LOGSTASH_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: elastic-credentials
+                  key: logstash-password
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              memory: 896Mi
+          readinessProbe:
+            tcpSocket:
+              port: 5514
+          volumeMounts:
+            - name: pipeline
+              mountPath: /usr/share/logstash/pipeline
+            - name: pod-logs
+              mountPath: /var/log/pods
+              readOnly: true
+            - name: data
+              mountPath: /usr/share/logstash/data
+      volumes:
+        - name: pipeline
+          configMap:
+            name: logstash-pipeline
+        - name: pod-logs
+          hostPath:
+            path: /var/log/pods
+            type: Directory
+        - name: data
+          persistentVolumeClaim:
+            claimName: logstash-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: logstash
+  namespace: logging
+spec:
+  type: NodePort
+  selector:
+    app: logstash
+  ports:
+    - port: 5514
+      targetPort: 5514
+      nodePort: 30514
